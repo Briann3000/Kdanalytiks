@@ -2,6 +2,7 @@
 
 namespace App\Services\Plagiarism;
 
+use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -12,6 +13,72 @@ class WebDocumentScraperService
      * In-memory cache of scraped documents for the current execution cycle
      */
     private array $pageCache = [];
+
+    /**
+     * Fetch clean body text from multiple candidate URLs concurrently via Http::pool()
+     *
+     * @param string[] $urls
+     * @return array<string, string> Map of URL => clean text
+     */
+    public function fetchMultipleCleanTexts(array $urls, int $timeoutSeconds = 6): array
+    {
+        $results = [];
+        $toFetch = [];
+
+        foreach ($urls as $url) {
+            $normalizedUrl = trim((string) $url);
+            if ($normalizedUrl === '' || !filter_var($normalizedUrl, FILTER_VALIDATE_URL)) {
+                continue;
+            }
+            if (isset($this->pageCache[$normalizedUrl])) {
+                $results[$normalizedUrl] = $this->pageCache[$normalizedUrl];
+            } else {
+                $toFetch[$normalizedUrl] = $normalizedUrl;
+            }
+        }
+
+        if (empty($toFetch)) {
+            return $results;
+        }
+
+        try {
+            $responses = Http::pool(function (Pool $pool) use ($toFetch, $timeoutSeconds) {
+                $reqs = [];
+                foreach ($toFetch as $url) {
+                    $reqs[] = $pool->as($url)
+                        ->timeout($timeoutSeconds)
+                        ->withHeaders([
+                            'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                            'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                            'Accept-Language' => 'en-US,en;q=0.9',
+                        ])
+                        ->get($url);
+                }
+                return $reqs;
+            });
+
+            foreach ($responses as $url => $response) {
+                if ($response instanceof Throwable || !method_exists($response, 'successful')) {
+                    continue;
+                }
+                try {
+                    if ($response->successful()) {
+                        $cleanText = $this->extractArticleText($response->body());
+                        if (!empty(trim($cleanText))) {
+                            $this->pageCache[$url] = $cleanText;
+                            $results[$url] = $cleanText;
+                        }
+                    }
+                } catch (Throwable $e) {
+                    Log::debug("Web document scrape parse failed for [{$url}]: " . $e->getMessage());
+                }
+            }
+        } catch (Throwable $e) {
+            Log::debug('Concurrent web scrape pool error: ' . $e->getMessage());
+        }
+
+        return $results;
+    }
 
     /**
      * Fetch clean body text from a candidate web URL

@@ -143,7 +143,8 @@ class PlagiarismController extends Controller
         // 4. Increment scan counter
         $user->increment('plagiarism_scan_count');
 
-        // 5. Execute scan
+        // 5. Execute scan (allow up to 3 minutes for deep multi-source + section AI analysis on long papers)
+        @set_time_limit(180);
         $this->similarityService->executeScan($scan);
 
         return redirect()->route('plagiarism.show', $scan)->with('success', __('Plagiarism scan completed successfully.'));
@@ -158,11 +159,15 @@ class PlagiarismController extends Controller
 
         $scan->load([
             'matches' => function ($q) {
-                $q->orderBy('similarity_score', 'desc');
+                $q->orderBy('start_offset', 'asc');
             }
         ]);
 
-        return view('plagiarism.report', compact('scan'));
+        $breakdown = $this->similarityService->calculateDetailedBreakdown($scan->content, $scan->matches->all(), $scan);
+        $metadata = is_array($scan->summary_metadata) ? $scan->summary_metadata : [];
+        $aiAnalysis = is_array($metadata['ai_analysis'] ?? null) ? $metadata['ai_analysis'] : [];
+
+        return view('plagiarism.report', compact('scan', 'breakdown', 'aiAnalysis', 'metadata'));
     }
 
     /**
@@ -218,17 +223,34 @@ class PlagiarismController extends Controller
             $scan->update(['excluded_domains' => array_values($excludedDomains)]);
         }
 
-        // Recalculate net similarity
+        // Recalculate net similarity and category breakdown respecting all exclusion filters
         $scan->load('matches');
-        $newScore = $this->similarityService->calculateNetSimilarity($scan->content, $scan->matches->all(), $scan);
-        $scan->update(['similarity_percentage' => $newScore]);
+        $breakdown = $this->similarityService->calculateDetailedBreakdown($scan->content, $scan->matches->all(), $scan);
+        $newScore = $breakdown['similarity_percentage'];
+
+        $metadata = is_array($scan->summary_metadata) ? $scan->summary_metadata : [];
+        $metadata['match_breakdown'] = [
+            'identical_percentage' => $breakdown['identical_percentage'],
+            'minor_changes_percentage' => $breakdown['minor_changes_percentage'],
+            'paraphrased_percentage' => $breakdown['paraphrased_percentage'],
+            'original_percentage' => $breakdown['original_percentage'],
+            'matched_word_count' => $breakdown['matched_word_count'],
+        ];
+
+        $scan->update([
+            'similarity_percentage' => $newScore,
+            'summary_metadata' => $metadata,
+        ]);
 
         return response()->json([
             'success' => true,
             'similarity_percentage' => $newScore,
             'similarity_level' => $scan->similarity_level,
-            'active_matches_count' => $scan->activeMatches()->count(),
+            'active_matches_count' => count($breakdown['active_match_ids']),
             'excluded_domains' => $scan->excluded_domains ?? [],
+            'match_breakdown' => $metadata['match_breakdown'],
+            'active_match_ids' => $breakdown['active_match_ids'],
+            'filtered_out_match_ids' => $breakdown['filtered_out_match_ids'],
         ]);
     }
 

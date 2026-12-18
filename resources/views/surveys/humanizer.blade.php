@@ -80,7 +80,7 @@
                                         customClass: { popup: 'rounded-3xl' }
                                     }).then((result) => {
                                         if (data.error === 'Quota exceeded' && result.isConfirmed) {
-                                            window.location.href = '{{ route('pricing') }}';
+                                            window.location.href = '{{ route('subscriptions.index') }}';
                                         }
                                     });
                                     return;

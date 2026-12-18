@@ -8,8 +8,13 @@ use Symfony\Component\HttpFoundation\Response;
 
 class ReportGeneratorService
 {
+    public function __construct(
+        private readonly ?SimilarityDetectionService $similarityService = null
+    ) {
+    }
+
     /**
-     * Generate downloadable PDF similarity report
+     * Generate downloadable PDF originality & writing pattern report
      */
     public function generatePdf(PlagiarismScan $scan): \Illuminate\Http\Response
     {
@@ -21,10 +26,20 @@ class ReportGeneratorService
             'organization'
         ]);
 
+        $similarityService = $this->similarityService ?? app(SimilarityDetectionService::class);
+        $breakdown = $similarityService->calculateDetailedBreakdown($scan->content, $scan->matches->all(), $scan);
+        $metadata = is_array($scan->summary_metadata) ? $scan->summary_metadata : [];
+        $aiAnalysis = is_array($metadata['ai_analysis'] ?? null) ? $metadata['ai_analysis'] : [];
+
+        $activeIdMap = array_flip($breakdown['active_match_ids']);
+        $activeMatches = $scan->matches->filter(fn($m) => isset($activeIdMap[$m->id]))->values();
+
         $pdf = Pdf::loadView('plagiarism.pdf', [
             'scan' => $scan,
-            'matches' => $scan->matches,
-            'metadata' => $scan->summary_metadata ?? [],
+            'matches' => $activeMatches,
+            'metadata' => $metadata,
+            'breakdown' => $breakdown,
+            'aiAnalysis' => $aiAnalysis,
         ]);
 
         $pdf->setPaper('a4', 'portrait');
